@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development (never commit .dev.vars)
+SESSION_SECRET=replace-with-a-random-32-byte-secret-for-local-dev
+FRONTEND_ORIGIN=http://localhost:5173
+COOKIE_SECURE=false

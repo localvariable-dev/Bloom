@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bloom-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-02",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bloom-db",
+      "database_id": "c2c79b26-abd9-490f-941d-f6c968b45c4a",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "FRONTEND_ORIGIN": "https://bloom-89k.pages.dev,https://a3b42f09.bloom-89k.pages.dev,https://bloom.kimick.in,https://projects.kimick.in",
+    "COOKIE_SECURE": "true"
+  }
+}

@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import {
   Activity,
   BarChart3,
+  Bell,
   BookOpen,
   CalendarHeart,
   Flower2,
@@ -16,6 +17,12 @@ import {
   X,
 } from 'lucide-react'
 import { useBloomStore } from '@/hooks/useBloomStore'
+import {
+  computeActiveReminders,
+  dismissReminderForToday,
+  notifyOncePerDay,
+  type ReminderId,
+} from '@/services/reminders/reminderService'
 import { sessionStorageAdapter } from '@/services/storage/localStorageAdapter'
 import { SESSION_KEYS } from '@/services/storage/storageKeys'
 import { cn } from '@/utils/cn'
@@ -32,11 +39,47 @@ const NAV_ITEMS = [
 ]
 
 export function AppLayout() {
-  const { authUser, profile, logout, isOnline, pendingSyncCount } = useBloomStore()
+  const {
+    authUser,
+    profile,
+    logout,
+    isOnline,
+    pendingSyncCount,
+    settings,
+    cycleSummary,
+    checkins,
+    symptoms,
+  } = useBloomStore()
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [dismissedTick, setDismissedTick] = useState(0)
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(() =>
     sessionStorageAdapter.getItem(SESSION_KEYS.privacyBannerDismissed, false),
   )
+
+  const activeReminders = useMemo(
+    () =>
+      computeActiveReminders({
+        settings,
+        cycleSummary,
+        checkins,
+        symptoms,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings, cycleSummary, checkins, symptoms, dismissedTick],
+  )
+
+  const topReminder = activeReminders[0] ?? null
+
+  useEffect(() => {
+    if (topReminder) {
+      notifyOncePerDay(topReminder)
+    }
+  }, [topReminder])
+
+  const handleDismissReminder = (id: ReminderId) => {
+    dismissReminderForToday(id)
+    setDismissedTick((t) => t + 1)
+  }
 
   const dismissBanner = () => {
     setBannerDismissed(true)
@@ -221,6 +264,37 @@ export function AppLayout() {
                   </>
                 )}
               </p>
+            </div>
+          </div>
+        )}
+
+        {/* Active Reminder Banner */}
+        {topReminder && (
+          <div className="border-b border-[var(--bloom-border)] bg-sage/35 px-4 py-2 text-xs text-ink sm:px-8">
+            <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <Bell className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <p className="truncate leading-snug">
+                  <span className="font-medium">{topReminder.title}:</span>{' '}
+                  {topReminder.description}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <NavLink
+                  to={topReminder.to}
+                  className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-accent-hover"
+                >
+                  {topReminder.ctaLabel}
+                </NavLink>
+                <button
+                  type="button"
+                  onClick={() => handleDismissReminder(topReminder.id)}
+                  aria-label="Dismiss reminder for today"
+                  className="rounded-lg p-1 text-ink-muted hover:bg-raised/60 hover:text-ink"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         )}

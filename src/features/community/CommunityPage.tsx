@@ -91,8 +91,8 @@ export function CommunityPage() {
     reset()
     setModalOpen(false)
     toast({
-      title: 'Demo post created',
-      description: 'Saved locally in your browser (not published to external users).',
+      title: 'Post published',
+      description: 'Shared with the Bloom community.',
     })
   }
 
@@ -114,7 +114,7 @@ export function CommunityPage() {
 
     setCommentDrafts((prev) => ({ ...prev, [postId]: '' }))
     setExpandedComments((prev) => ({ ...prev, [postId]: true }))
-    toast({ title: 'Comment added (local demo)' })
+    toast({ title: 'Comment added' })
   }
 
   return (
@@ -131,7 +131,7 @@ export function CommunityPage() {
         </div>
         <Button onClick={() => setModalOpen(true)}>
           <Plus className="h-4 w-4" />
-          New Demo Post
+          New Post
         </Button>
       </div>
 
@@ -182,10 +182,10 @@ export function CommunityPage() {
       {filteredPosts.length === 0 ? (
         <EmptyState
           title="No posts in this topic yet"
-          description="Create a local demo post to see how discussions look in this category."
+          description="Start a conversation or ask a question in this topic."
           action={
             <Button size="sm" onClick={() => setModalOpen(true)}>
-              Create Demo Post
+              Create Post
             </Button>
           }
         />
@@ -198,7 +198,7 @@ export function CommunityPage() {
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
                     <span className="font-medium text-ink">{post.authorName}</span>
-                    {post.isOwnDemo && <Badge tone="sage">Your Demo Post</Badge>}
+                    {post.isOwnDemo && <Badge tone="sage">Your Post</Badge>}
                     <span>·</span>
                     <span>{formatDisplayDate(post.createdAt.slice(0, 10), 'MMM d, yyyy')}</span>
                     <Badge tone="blush">{post.topic}</Badge>
@@ -313,8 +313,8 @@ export function CommunityPage() {
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title="Create Local Demo Post"
-        description="Stored locally in this browser for demo purposes only."
+        title="Create Community Post"
+        description="Published to the Bloom community and synced to your account."
       >
         <form onSubmit={handleSubmit(onCreatePost)} className="space-y-4">
           <div>
@@ -359,7 +359,7 @@ export function CommunityPage() {
             <Button variant="outline" onClick={() => setModalOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit">Post Locally</Button>
+            <Button type="submit">Publish Post</Button>
           </div>
         </form>
       </Modal>
@@ -370,11 +370,11 @@ export function CommunityPage() {
         onConfirm={() => {
           if (deleteTarget) {
             deleteCommunityPost(deleteTarget.id)
-            toast({ title: 'Demo post deleted' })
+            toast({ title: 'Post deleted' })
           }
         }}
-        title="Delete Demo Post?"
-        description="This removes your demo post from local browser storage."
+        title="Delete Post?"
+        description="This permanently removes your post from the Bloom community."
         confirmLabel="Delete"
       />
     </div>

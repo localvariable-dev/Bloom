@@ -14,6 +14,7 @@ import type { CycleRegularity, ThemePreference, TrackingGoal } from '@/types/blo
 import { cn } from '@/utils/cn'
 import { createId, TRACKING_GOAL_OPTIONS } from '@/utils/constants'
 import { toIsoDate } from '@/utils/cycleCalculations'
+import { requestNotificationPermissionIfSupported } from '@/services/reminders/reminderService'
 
 const profileSchema = z.object({
   preferredName: z.string().min(1, 'Please enter a preferred name').max(40),
@@ -94,15 +95,19 @@ export function ProfileSettingsPage() {
   const handleNotificationToggle = (
     key: 'periodReminder' | 'dailyCheckInReminder' | 'symptomLogReminder',
   ) => {
+    const enabling = !settings.notifications[key]
     saveSettings({
       ...settings,
       notifications: {
         ...settings.notifications,
-        [key]: !settings.notifications[key],
+        [key]: enabling,
       },
       updatedAt: new Date().toISOString(),
     })
-    toast({ title: 'Reminder preference saved (UI MVP)' })
+    if (enabling) {
+      void requestNotificationPermissionIfSupported()
+    }
+    toast({ title: 'Reminder preference saved' })
   }
 
   const handleExport = async () => {
@@ -117,7 +122,7 @@ export function ProfileSettingsPage() {
       URL.revokeObjectURL(url)
       toast({
         title: 'Data exported',
-        description: 'Saved as a JSON backup from your Cloudflare D1 records.',
+        description: 'Saved as a JSON backup from your Bloom database.',
       })
     } catch (err) {
       toast({
@@ -133,7 +138,7 @@ export function ProfileSettingsPage() {
       <div>
         <h1 className="font-serif text-3xl text-ink sm:text-4xl">Profile &amp; Settings</h1>
         <p className="mt-1 text-sm text-ink-muted">
-          Manage your cycle preferences, theme, reminders, and local browser backups.
+          Manage your cycle preferences, theme, reminders, and cloud backups.
         </p>
       </div>
 
@@ -334,8 +339,7 @@ export function ProfileSettingsPage() {
           <div>
             <CardTitle>Account &amp; Data Management</CardTitle>
             <CardDescription>
-              Export a JSON backup of your Cloudflare D1 records, load sample data, or delete your
-              account.
+              Export a JSON backup of your Bloom records, load sample data, or delete your account.
             </CardDescription>
           </div>
         </CardHeader>
@@ -344,8 +348,9 @@ export function ProfileSettingsPage() {
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
           <p>
             <strong className="text-ink">Privacy &amp; Ownership:</strong> Your cycle, symptom,
-            check-in, and journal records are stored privately under your account in Cloudflare D1.
-            You can export or permanently delete your account at any time.
+            check-in, and journal records are stored privately under your account in Supabase and
+            cached locally for offline use. You can export or permanently delete your account at any
+            time.
           </p>
         </div>
 

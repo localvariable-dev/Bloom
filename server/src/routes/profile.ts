@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { requireAuth } from '../middleware/auth'
 import { parseJsonBody } from '../middleware/validation'
+import { assertNoDbError, getSupabase } from '../services/supabase'
 import type { AppVariables, Env } from '../types/env'
 
 const profileSchema = z.object({
@@ -38,48 +39,33 @@ profileRoutes.use('*', requireAuth)
 
 profileRoutes.get('/', async (c) => {
   const user = c.get('user')
+  const supabase = getSupabase(c.env)
 
-  const profileRow = await c.env.DB.prepare(
-    `SELECT id, preferred_name, last_period_start_date, average_cycle_length, average_period_duration,
-            cycle_regularity, tracking_goals, onboarding_completed, created_at, updated_at
-     FROM profiles WHERE user_id = ?`,
-  )
-    .bind(user.id)
-    .first<{
-      id: string
-      preferred_name: string
-      last_period_start_date: string | null
-      average_cycle_length: number
-      average_period_duration: number
-      cycle_regularity: string
-      tracking_goals: string
-      onboarding_completed: number
-      created_at: string
-      updated_at: string
-    }>()
+  const [profileRes, settingsRes, savedRes] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select(
+        'id, preferred_name, last_period_start_date, average_cycle_length, average_period_duration, cycle_regularity, tracking_goals, onboarding_completed, created_at, updated_at',
+      )
+      .eq('user_id', user.id)
+      .maybeSingle(),
+    supabase
+      .from('user_settings')
+      .select(
+        'theme, period_reminder, period_reminder_days_before, daily_checkin_reminder, symptom_log_reminder, updated_at',
+      )
+      .eq('user_id', user.id)
+      .maybeSingle(),
+    supabase.from('saved_articles').select('article_id').eq('user_id', user.id),
+  ])
 
-  const settingsRow = await c.env.DB.prepare(
-    `SELECT theme, period_reminder, period_reminder_days_before, daily_checkin_reminder,
-            symptom_log_reminder, updated_at
-     FROM user_settings WHERE user_id = ?`,
-  )
-    .bind(user.id)
-    .first<{
-      theme: string
-      period_reminder: number
-      period_reminder_days_before: number
-      daily_checkin_reminder: number
-      symptom_log_reminder: number
-      updated_at: string
-    }>()
+  assertNoDbError(profileRes.error, 'profile.getProfile')
+  assertNoDbError(settingsRes.error, 'profile.getSettings')
+  assertNoDbError(savedRes.error, 'profile.getSavedArticles')
 
-  const savedArticles = await c.env.DB.prepare(
-    'SELECT article_id FROM saved_articles WHERE user_id = ?',
-  )
-    .bind(user.id)
-    .all<{ article_id: string }>()
-
-  const bookmarkedArticleIds = (savedArticles.results || []).map((r) => r.article_id)
+  const profileRow = profileRes.data
+  const settingsRow = settingsRes.data
+  const bookmarkedArticleIds = (savedRes.data || []).map((r) => r.article_id)
 
   return c.json({
     profile: profileRow
@@ -90,7 +76,7 @@ profileRoutes.get('/', async (c) => {
           averageCycleLength: profileRow.average_cycle_length,
           averagePeriodDuration: profileRow.average_period_duration,
           cycleRegularity: profileRow.cycle_regularity,
-          trackingGoals: JSON.parse(profileRow.tracking_goals || '[]'),
+          trackingGoals: profileRow.tracking_goals ?? [],
           onboardingCompleted: Boolean(profileRow.onboarding_completed),
           createdAt: profileRow.created_at,
           updatedAt: profileRow.updated_at,
@@ -99,10 +85,10 @@ profileRoutes.get('/', async (c) => {
     settings: {
       theme: settingsRow?.theme ?? 'warm-editorial',
       notifications: {
-        periodReminder: Boolean(settingsRow?.period_reminder ?? 1),
+        periodReminder: Boolean(settingsRow?.period_reminder ?? true),
         periodReminderDaysBefore: settingsRow?.period_reminder_days_before ?? 2,
-        dailyCheckInReminder: Boolean(settingsRow?.daily_checkin_reminder ?? 1),
-        symptomLogReminder: Boolean(settingsRow?.symptom_log_reminder ?? 0),
+        dailyCheckInReminder: Boolean(settingsRow?.daily_checkin_reminder ?? true),
+        symptomLogReminder: Boolean(settingsRow?.symptom_log_reminder ?? false),
       },
       bookmarkedArticleIds,
       updatedAt: settingsRow?.updated_at ?? new Date().toISOString(),
@@ -115,57 +101,45 @@ profileRoutes.put('/', async (c) => {
   const parsed = await parseJsonBody(c, profileSchema)
   if (!parsed.ok) return parsed.response
 
-  const nowIso = new Date().toISOString()
-  const existing = await c.env.DB.prepare('SELECT id, created_at FROM profiles WHERE user_id = ?')
-    .bind(user.id)
-    .first<{ id: string; created_at: string }>()
-
-  const profileId = existing?.id ?? crypto.randomUUID()
-  const createdAt = existing?.created_at ?? nowIso
+  const supabase = getSupabase(c.env)
   const d = parsed.data
+  const nowIso = new Date().toISOString()
 
-  await c.env.DB.prepare(
-    `INSERT INTO profiles (id, user_id, preferred_name, last_period_start_date, average_cycle_length,
-                           average_period_duration, cycle_regularity, tracking_goals, onboarding_completed,
-                           created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       preferred_name = excluded.preferred_name,
-       last_period_start_date = excluded.last_period_start_date,
-       average_cycle_length = excluded.average_cycle_length,
-       average_period_duration = excluded.average_period_duration,
-       cycle_regularity = excluded.cycle_regularity,
-       tracking_goals = excluded.tracking_goals,
-       onboarding_completed = excluded.onboarding_completed,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(
-      profileId,
-      user.id,
-      d.preferredName,
-      d.lastPeriodStartDate ?? null,
-      d.averageCycleLength,
-      d.averagePeriodDuration,
-      d.cycleRegularity,
-      JSON.stringify(d.trackingGoals),
-      d.onboardingCompleted ? 1 : 0,
-      createdAt,
-      nowIso,
+  const { data: profileRow, error } = await supabase
+    .from('profiles')
+    .upsert(
+      {
+        user_id: user.id,
+        preferred_name: d.preferredName,
+        last_period_start_date: d.lastPeriodStartDate ?? null,
+        average_cycle_length: d.averageCycleLength,
+        average_period_duration: d.averagePeriodDuration,
+        cycle_regularity: d.cycleRegularity,
+        tracking_goals: d.trackingGoals,
+        onboarding_completed: d.onboardingCompleted,
+        updated_at: nowIso,
+      },
+      { onConflict: 'user_id' },
     )
-    .run()
+    .select(
+      'id, preferred_name, last_period_start_date, average_cycle_length, average_period_duration, cycle_regularity, tracking_goals, onboarding_completed, created_at, updated_at',
+    )
+    .single()
+  assertNoDbError(error, 'profile.upsert')
+  if (!profileRow) throw new Error('profile.upsert: empty result')
 
   return c.json({
     profile: {
-      id: profileId,
-      preferredName: d.preferredName,
-      lastPeriodStartDate: d.lastPeriodStartDate ?? undefined,
-      averageCycleLength: d.averageCycleLength,
-      averagePeriodDuration: d.averagePeriodDuration,
-      cycleRegularity: d.cycleRegularity,
-      trackingGoals: d.trackingGoals,
-      onboardingCompleted: d.onboardingCompleted,
-      createdAt,
-      updatedAt: nowIso,
+      id: profileRow.id,
+      preferredName: profileRow.preferred_name,
+      lastPeriodStartDate: profileRow.last_period_start_date ?? undefined,
+      averageCycleLength: profileRow.average_cycle_length,
+      averagePeriodDuration: profileRow.average_period_duration,
+      cycleRegularity: profileRow.cycle_regularity,
+      trackingGoals: profileRow.tracking_goals ?? [],
+      onboardingCompleted: Boolean(profileRow.onboarding_completed),
+      createdAt: profileRow.created_at,
+      updatedAt: profileRow.updated_at,
     },
   })
 })
@@ -175,32 +149,23 @@ profileRoutes.put('/settings', async (c) => {
   const parsed = await parseJsonBody(c, settingsSchema)
   if (!parsed.ok) return parsed.response
 
-  const nowIso = new Date().toISOString()
+  const supabase = getSupabase(c.env)
   const d = parsed.data
+  const nowIso = new Date().toISOString()
 
-  await c.env.DB.prepare(
-    `INSERT INTO user_settings (id, user_id, theme, period_reminder, period_reminder_days_before,
-                                daily_checkin_reminder, symptom_log_reminder, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       theme = excluded.theme,
-       period_reminder = excluded.period_reminder,
-       period_reminder_days_before = excluded.period_reminder_days_before,
-       daily_checkin_reminder = excluded.daily_checkin_reminder,
-       symptom_log_reminder = excluded.symptom_log_reminder,
-       updated_at = excluded.updated_at`,
+  const { error } = await supabase.from('user_settings').upsert(
+    {
+      user_id: user.id,
+      theme: d.theme,
+      period_reminder: d.notifications.periodReminder,
+      period_reminder_days_before: d.notifications.periodReminderDaysBefore,
+      daily_checkin_reminder: d.notifications.dailyCheckInReminder,
+      symptom_log_reminder: d.notifications.symptomLogReminder,
+      updated_at: nowIso,
+    },
+    { onConflict: 'user_id' },
   )
-    .bind(
-      crypto.randomUUID(),
-      user.id,
-      d.theme,
-      d.notifications.periodReminder ? 1 : 0,
-      d.notifications.periodReminderDaysBefore,
-      d.notifications.dailyCheckInReminder ? 1 : 0,
-      d.notifications.symptomLogReminder ? 1 : 0,
-      nowIso,
-    )
-    .run()
+  assertNoDbError(error, 'profile.upsertSettings')
 
   return c.json({ ok: true, updatedAt: nowIso })
 })
@@ -208,67 +173,89 @@ profileRoutes.put('/settings', async (c) => {
 profileRoutes.post('/articles/:articleId/bookmark', async (c) => {
   const user = c.get('user')
   const articleId = c.req.param('articleId')
+  const supabase = getSupabase(c.env)
 
-  const existing = await c.env.DB.prepare(
-    'SELECT id FROM saved_articles WHERE user_id = ? AND article_id = ?',
-  )
-    .bind(user.id, articleId)
-    .first<{ id: string }>()
+  const { data: existing, error: lookupErr } = await supabase
+    .from('saved_articles')
+    .select('id')
+    .eq('user_id', user.id)
+    .eq('article_id', articleId)
+    .maybeSingle()
+  assertNoDbError(lookupErr, 'profile.bookmarkLookup')
 
   if (existing) {
-    await c.env.DB.prepare('DELETE FROM saved_articles WHERE id = ? AND user_id = ?')
-      .bind(existing.id, user.id)
-      .run()
+    const { error: delErr } = await supabase
+      .from('saved_articles')
+      .delete()
+      .eq('id', existing.id)
+      .eq('user_id', user.id)
+    assertNoDbError(delErr, 'profile.bookmarkDelete')
     return c.json({ bookmarked: false })
   }
 
-  await c.env.DB.prepare(
-    'INSERT INTO saved_articles (id, user_id, article_id, created_at) VALUES (?, ?, ?, ?)',
-  )
-    .bind(crypto.randomUUID(), user.id, articleId, new Date().toISOString())
-    .run()
+  const { error: insErr } = await supabase.from('saved_articles').insert({
+    user_id: user.id,
+    article_id: articleId,
+  })
+  assertNoDbError(insErr, 'profile.bookmarkInsert')
 
   return c.json({ bookmarked: true })
 })
 
 profileRoutes.get('/export', async (c) => {
   const user = c.get('user')
+  const supabase = getSupabase(c.env)
 
   const [profile, cycles, periodLogs, symptoms, checkins, journal, settings, saved] =
     await Promise.all([
-      c.env.DB.prepare('SELECT * FROM profiles WHERE user_id = ?').bind(user.id).first(),
-      c.env.DB.prepare('SELECT * FROM cycle_logs WHERE user_id = ? ORDER BY start_date DESC')
-        .bind(user.id)
-        .all(),
-      c.env.DB.prepare('SELECT * FROM period_logs WHERE user_id = ?').bind(user.id).all(),
-      c.env.DB.prepare('SELECT * FROM symptom_logs WHERE user_id = ? ORDER BY log_date DESC')
-        .bind(user.id)
-        .all(),
-      c.env.DB.prepare('SELECT * FROM daily_checkins WHERE user_id = ? ORDER BY log_date DESC')
-        .bind(user.id)
-        .all(),
-      c.env.DB.prepare('SELECT * FROM journal_entries WHERE user_id = ? ORDER BY entry_date DESC')
-        .bind(user.id)
-        .all(),
-      c.env.DB.prepare('SELECT * FROM user_settings WHERE user_id = ?').bind(user.id).first(),
-      c.env.DB.prepare('SELECT article_id, created_at FROM saved_articles WHERE user_id = ?')
-        .bind(user.id)
-        .all(),
+      supabase.from('profiles').select('*').eq('user_id', user.id).maybeSingle(),
+      supabase
+        .from('cycle_logs')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('start_date', { ascending: false }),
+      supabase.from('period_logs').select('*').eq('user_id', user.id),
+      supabase
+        .from('symptom_logs')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('log_date', { ascending: false }),
+      supabase
+        .from('daily_checkins')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('log_date', { ascending: false }),
+      supabase
+        .from('journal_entries')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('entry_date', { ascending: false }),
+      supabase.from('user_settings').select('*').eq('user_id', user.id).maybeSingle(),
+      supabase.from('saved_articles').select('article_id, created_at').eq('user_id', user.id),
     ])
+
+  assertNoDbError(profile.error, 'export.profile')
+  assertNoDbError(cycles.error, 'export.cycles')
+  assertNoDbError(periodLogs.error, 'export.periodLogs')
+  assertNoDbError(symptoms.error, 'export.symptoms')
+  assertNoDbError(checkins.error, 'export.checkins')
+  assertNoDbError(journal.error, 'export.journal')
+  assertNoDbError(settings.error, 'export.settings')
+  assertNoDbError(saved.error, 'export.saved')
 
   return c.json({
     version: 1,
     app: 'BLOOM',
     exportedAt: new Date().toISOString(),
     data: {
-      profile,
-      cycles: cycles.results || [],
-      periodLogs: periodLogs.results || [],
-      symptoms: symptoms.results || [],
-      checkins: checkins.results || [],
-      journal: journal.results || [],
-      settings,
-      savedArticles: saved.results || [],
+      profile: profile.data,
+      cycles: cycles.data || [],
+      periodLogs: periodLogs.data || [],
+      symptoms: symptoms.data || [],
+      checkins: checkins.data || [],
+      journal: journal.data || [],
+      settings: settings.data,
+      savedArticles: saved.data || [],
     },
   })
 })

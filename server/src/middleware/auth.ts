@@ -1,6 +1,7 @@
 import type { Context, Next } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { hashSessionToken } from '../services/crypto'
+import { assertNoDbError, getSupabase } from '../services/supabase'
 import type { AppVariables, Env } from '../types/env'
 
 export const SESSION_COOKIE_NAME = 'bloom_session'
@@ -42,36 +43,28 @@ export async function requireAuth(
 
   const secret = c.env.SESSION_SECRET || 'dev-fallback-secret'
   const tokenHash = await hashSessionToken(rawToken, secret)
-  const nowIso = new Date().toISOString()
+  const supabase = getSupabase(c.env)
 
-  const session = await c.env.DB.prepare(
-    `SELECT s.id AS session_id, s.expires_at, u.id AS user_id, u.email
-     FROM sessions s
-     INNER JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ?`,
-  )
-    .bind(tokenHash)
-    .first<{
-      session_id: string
-      expires_at: string
-      user_id: string
-      email: string
-    }>()
+  const { data: session, error } = await supabase
+    .from('sessions')
+    .select('id, expires_at, user_id, users!inner(id, email)')
+    .eq('token_hash', tokenHash)
+    .maybeSingle()
+  assertNoDbError(error, 'requireAuth.sessionLookup')
 
   if (!session) {
     clearSessionCookie(c)
     return c.json({ error: 'Invalid or expired session' }, 401)
   }
 
-  if (session.expires_at <= nowIso) {
-    await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?')
-      .bind(session.session_id)
-      .run()
+  if (Date.parse(session.expires_at) <= Date.now()) {
+    await supabase.from('sessions').delete().eq('id', session.id)
     clearSessionCookie(c)
     return c.json({ error: 'Session expired' }, 401)
   }
 
-  c.set('user', { id: session.user_id, email: session.email })
-  c.set('sessionId', session.session_id)
+  const userRecord = Array.isArray(session.users) ? session.users[0] : session.users
+  c.set('user', { id: userRecord.id, email: userRecord.email })
+  c.set('sessionId', session.id)
   await next()
 }

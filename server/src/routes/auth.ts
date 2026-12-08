@@ -14,6 +14,7 @@ import {
   verifyPassword,
 } from '../services/crypto'
 import { rateLimit } from '../services/rateLimit'
+import { assertNoDbError, getSupabase } from '../services/supabase'
 import type { AppVariables, Env } from '../types/env'
 
 const registerSchema = z.object({
@@ -40,18 +41,20 @@ authRoutes.post(
     if (!parsed.ok) return parsed.response
 
     const email = parsed.data.email.toLowerCase()
-    const existing = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?')
-      .bind(email)
-      .first<{ id: string }>()
+    const supabase = getSupabase(c.env)
+
+    const { data: existing, error: existingErr } = await supabase
+      .from('users')
+      .select('id')
+      .eq('email', email)
+      .maybeSingle()
+    assertNoDbError(existingErr, 'register.checkExisting')
 
     if (existing) {
       return c.json({ error: 'An account with this email already exists' }, 409)
     }
 
     const userId = crypto.randomUUID()
-    const profileId = crypto.randomUUID()
-    const settingsId = crypto.randomUUID()
-    const sessionId = crypto.randomUUID()
     const nowIso = new Date().toISOString()
     const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString()
 
@@ -61,24 +64,50 @@ authRoutes.post(
     const tokenHash = await hashSessionToken(rawToken, secret)
     const preferredName = parsed.data.preferredName?.trim() || 'Friend'
 
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO users (id, email, password_hash, password_salt, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      ).bind(userId, email, hash, salt, nowIso, nowIso),
-      c.env.DB.prepare(
-        `INSERT INTO profiles (id, user_id, preferred_name, average_cycle_length, average_period_duration, cycle_regularity, tracking_goals, onboarding_completed, created_at, updated_at)
-         VALUES (?, ?, ?, 29, 5, 'regular', '[]', 0, ?, ?)`,
-      ).bind(profileId, userId, preferredName, nowIso, nowIso),
-      c.env.DB.prepare(
-        `INSERT INTO user_settings (id, user_id, theme, period_reminder, period_reminder_days_before, daily_checkin_reminder, symptom_log_reminder, updated_at)
-         VALUES (?, ?, 'warm-editorial', 1, 2, 1, 0, ?)`,
-      ).bind(settingsId, userId, nowIso),
-      c.env.DB.prepare(
-        `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).bind(sessionId, userId, tokenHash, expiresAt, nowIso),
+    const { error: userErr } = await supabase.from('users').insert({
+      id: userId,
+      email,
+      password_hash: hash,
+      password_salt: salt,
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    assertNoDbError(userErr, 'register.insertUser')
+
+    const [profileRes, settingsRes, sessionRes] = await Promise.all([
+      supabase.from('profiles').insert({
+        user_id: userId,
+        preferred_name: preferredName,
+        average_cycle_length: 29,
+        average_period_duration: 5,
+        cycle_regularity: 'regular',
+        tracking_goals: [],
+        onboarding_completed: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }),
+      supabase.from('user_settings').insert({
+        user_id: userId,
+        theme: 'warm-editorial',
+        period_reminder: true,
+        period_reminder_days_before: 2,
+        daily_checkin_reminder: true,
+        symptom_log_reminder: false,
+        updated_at: nowIso,
+      }),
+      supabase.from('sessions').insert({
+        user_id: userId,
+        token_hash: tokenHash,
+        expires_at: expiresAt,
+        created_at: nowIso,
+      }),
     ])
+
+    const childErr = profileRes.error || settingsRes.error || sessionRes.error
+    if (childErr) {
+      await supabase.from('users').delete().eq('id', userId)
+      assertNoDbError(childErr, 'register.initUserRecords')
+    }
 
     setSessionCookie(c, rawToken)
 
@@ -99,16 +128,14 @@ authRoutes.post(
     if (!parsed.ok) return parsed.response
 
     const email = parsed.data.email.toLowerCase()
-    const user = await c.env.DB.prepare(
-      'SELECT id, email, password_hash, password_salt FROM users WHERE email = ?',
-    )
-      .bind(email)
-      .first<{
-        id: string
-        email: string
-        password_hash: string
-        password_salt: string
-      }>()
+    const supabase = getSupabase(c.env)
+
+    const { data: user, error: userErr } = await supabase
+      .from('users')
+      .select('id, email, password_hash, password_salt')
+      .eq('email', email)
+      .maybeSingle()
+    assertNoDbError(userErr, 'login.lookupUser')
 
     if (!user) {
       return c.json({ error: 'Invalid email or password' }, 401)
@@ -119,19 +146,19 @@ authRoutes.post(
       return c.json({ error: 'Invalid email or password' }, 401)
     }
 
-    const sessionId = crypto.randomUUID()
     const nowIso = new Date().toISOString()
     const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString()
     const rawToken = generateSessionToken()
     const secret = c.env.SESSION_SECRET || 'dev-fallback-secret'
     const tokenHash = await hashSessionToken(rawToken, secret)
 
-    await c.env.DB.prepare(
-      `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    )
-      .bind(sessionId, user.id, tokenHash, expiresAt, nowIso)
-      .run()
+    const { error: sessionErr } = await supabase.from('sessions').insert({
+      user_id: user.id,
+      token_hash: tokenHash,
+      expires_at: expiresAt,
+      created_at: nowIso,
+    })
+    assertNoDbError(sessionErr, 'login.createSession')
 
     setSessionCookie(c, rawToken)
 
@@ -143,7 +170,9 @@ authRoutes.post(
 
 authRoutes.post('/logout', requireAuth, async (c) => {
   const sessionId = c.get('sessionId')
-  await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run()
+  const supabase = getSupabase(c.env)
+  const { error } = await supabase.from('sessions').delete().eq('id', sessionId)
+  assertNoDbError(error, 'logout.deleteSession')
   clearSessionCookie(c)
   return c.json({ ok: true })
 })
@@ -155,7 +184,9 @@ authRoutes.get('/me', requireAuth, async (c) => {
 
 authRoutes.delete('/account', requireAuth, async (c) => {
   const user = c.get('user')
-  await c.env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run()
+  const supabase = getSupabase(c.env)
+  const { error } = await supabase.from('users').delete().eq('id', user.id)
+  assertNoDbError(error, 'account.deleteUser')
   clearSessionCookie(c)
   return c.json({ ok: true })
 })

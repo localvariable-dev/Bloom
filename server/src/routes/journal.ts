@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { requireAuth } from '../middleware/auth'
 import { parseJsonBody } from '../middleware/validation'
+import { assertNoDbError, getSupabase } from '../services/supabase'
 import type { AppVariables, Env } from '../types/env'
 
 const journalSchema = z.object({
@@ -17,23 +18,17 @@ journalRoutes.use('*', requireAuth)
 
 journalRoutes.get('/', async (c) => {
   const user = c.get('user')
-  const res = await c.env.DB.prepare(
-    `SELECT id, title, content, mood, entry_date, created_at, updated_at
-     FROM journal_entries WHERE user_id = ? ORDER BY entry_date DESC`,
-  )
-    .bind(user.id)
-    .all<{
-      id: string
-      title: string
-      content: string
-      mood: string
-      entry_date: string
-      created_at: string
-      updated_at: string
-    }>()
+  const supabase = getSupabase(c.env)
+
+  const { data, error } = await supabase
+    .from('journal_entries')
+    .select('id, title, content, mood, entry_date, created_at, updated_at')
+    .eq('user_id', user.id)
+    .order('entry_date', { ascending: false })
+  assertNoDbError(error, 'journal.list')
 
   return c.json({
-    entries: (res.results || []).map((r) => ({
+    entries: (data || []).map((r) => ({
       id: r.id,
       title: r.title,
       content: r.content,
@@ -50,16 +45,22 @@ journalRoutes.post('/', async (c) => {
   const parsed = await parseJsonBody(c, journalSchema)
   if (!parsed.ok) return parsed.response
 
+  const supabase = getSupabase(c.env)
   const id = crypto.randomUUID()
   const nowIso = new Date().toISOString()
   const d = parsed.data
 
-  await c.env.DB.prepare(
-    `INSERT INTO journal_entries (id, user_id, title, content, mood, entry_date, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(id, user.id, d.title, d.content, d.mood, d.date, nowIso, nowIso)
-    .run()
+  const { error } = await supabase.from('journal_entries').insert({
+    id,
+    user_id: user.id,
+    title: d.title,
+    content: d.content,
+    mood: d.mood,
+    entry_date: d.date,
+    created_at: nowIso,
+    updated_at: nowIso,
+  })
+  assertNoDbError(error, 'journal.insert')
 
   return c.json(
     {
@@ -83,26 +84,28 @@ journalRoutes.put('/:id', async (c) => {
   const parsed = await parseJsonBody(c, journalSchema)
   if (!parsed.ok) return parsed.response
 
-  const existing = await c.env.DB.prepare(
-    'SELECT id, created_at FROM journal_entries WHERE id = ? AND user_id = ?',
-  )
-    .bind(id, user.id)
-    .first<{ id: string; created_at: string }>()
-
-  if (!existing) {
-    return c.json({ error: 'Journal entry not found' }, 404)
-  }
-
+  const supabase = getSupabase(c.env)
   const nowIso = new Date().toISOString()
   const d = parsed.data
 
-  await c.env.DB.prepare(
-    `UPDATE journal_entries
-     SET title = ?, content = ?, mood = ?, entry_date = ?, updated_at = ?
-     WHERE id = ? AND user_id = ?`,
-  )
-    .bind(d.title, d.content, d.mood, d.date, nowIso, id, user.id)
-    .run()
+  const { data: updated, error } = await supabase
+    .from('journal_entries')
+    .update({
+      title: d.title,
+      content: d.content,
+      mood: d.mood,
+      entry_date: d.date,
+      updated_at: nowIso,
+    })
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('created_at')
+    .maybeSingle()
+  assertNoDbError(error, 'journal.update')
+
+  if (!updated) {
+    return c.json({ error: 'Journal entry not found' }, 404)
+  }
 
   return c.json({
     entry: {
@@ -111,7 +114,7 @@ journalRoutes.put('/:id', async (c) => {
       content: d.content,
       mood: d.mood,
       date: d.date,
-      createdAt: existing.created_at,
+      createdAt: updated.created_at,
       updatedAt: nowIso,
     },
   })
@@ -120,12 +123,17 @@ journalRoutes.put('/:id', async (c) => {
 journalRoutes.delete('/:id', async (c) => {
   const user = c.get('user')
   const id = c.req.param('id')
+  const supabase = getSupabase(c.env)
 
-  const res = await c.env.DB.prepare('DELETE FROM journal_entries WHERE id = ? AND user_id = ?')
-    .bind(id, user.id)
-    .run()
+  const { data: deleted, error } = await supabase
+    .from('journal_entries')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('id')
+  assertNoDbError(error, 'journal.delete')
 
-  if (!res.meta.changes) {
+  if (!deleted || deleted.length === 0) {
     return c.json({ error: 'Journal entry not found' }, 404)
   }
 

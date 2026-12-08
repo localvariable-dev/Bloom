@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { requireAuth } from '../middleware/auth'
 import { parseJsonBody } from '../middleware/validation'
+import { assertNoDbError, getSupabase } from '../services/supabase'
 import type { AppVariables, Env } from '../types/env'
 
 const flowSchema = z.enum(['spotting', 'light', 'medium', 'heavy'])
@@ -28,38 +29,31 @@ cycleRoutes.use('*', requireAuth)
 
 cycleRoutes.get('/', async (c) => {
   const user = c.get('user')
+  const supabase = getSupabase(c.env)
 
-  const cyclesRes = await c.env.DB.prepare(
-    'SELECT id, start_date, end_date, notes, created_at, updated_at FROM cycle_logs WHERE user_id = ? ORDER BY start_date ASC',
-  )
-    .bind(user.id)
-    .all<{
-      id: string
-      start_date: string
-      end_date: string | null
-      notes: string | null
-      created_at: string
-      updated_at: string
-    }>()
+  const [cyclesRes, periodLogsRes] = await Promise.all([
+    supabase
+      .from('cycle_logs')
+      .select('id, start_date, end_date, notes, created_at, updated_at')
+      .eq('user_id', user.id)
+      .order('start_date', { ascending: true }),
+    supabase
+      .from('period_logs')
+      .select('cycle_id, log_date, flow_intensity')
+      .eq('user_id', user.id),
+  ])
 
-  const periodLogsRes = await c.env.DB.prepare(
-    'SELECT cycle_id, log_date, flow_intensity FROM period_logs WHERE user_id = ?',
-  )
-    .bind(user.id)
-    .all<{
-      cycle_id: string
-      log_date: string
-      flow_intensity: string
-    }>()
+  assertNoDbError(cyclesRes.error, 'cycles.list')
+  assertNoDbError(periodLogsRes.error, 'cycles.periodLogs')
 
   const flowMap = new Map<string, Record<string, string>>()
-  for (const row of periodLogsRes.results || []) {
+  for (const row of periodLogsRes.data || []) {
     const existing = flowMap.get(row.cycle_id) ?? {}
     existing[row.log_date] = row.flow_intensity
     flowMap.set(row.cycle_id, existing)
   }
 
-  const cycles = (cyclesRes.results || []).map((row) => ({
+  const cycles = (cyclesRes.data || []).map((row) => ({
     id: row.id,
     startDate: row.start_date,
     endDate: row.end_date ?? undefined,
@@ -77,25 +71,39 @@ cycleRoutes.post('/', async (c) => {
   const parsed = await parseJsonBody(c, cycleSchema)
   if (!parsed.ok) return parsed.response
 
+  const supabase = getSupabase(c.env)
   const cycleId = crypto.randomUUID()
   const nowIso = new Date().toISOString()
   const d = parsed.data
   const flowEntries = Object.entries(d.flowByDate ?? {})
 
-  const statements = [
-    c.env.DB.prepare(
-      `INSERT INTO cycle_logs (id, user_id, start_date, end_date, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(cycleId, user.id, d.startDate, d.endDate ?? null, d.notes ?? null, nowIso, nowIso),
-    ...flowEntries.map(([logDate, flow]) =>
-      c.env.DB.prepare(
-        `INSERT INTO period_logs (id, cycle_id, user_id, log_date, flow_intensity, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(crypto.randomUUID(), cycleId, user.id, logDate, flow, nowIso, nowIso),
-    ),
-  ]
+  const { error: cycleErr } = await supabase.from('cycle_logs').insert({
+    id: cycleId,
+    user_id: user.id,
+    start_date: d.startDate,
+    end_date: d.endDate ?? null,
+    notes: d.notes ?? null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  })
+  assertNoDbError(cycleErr, 'cycles.insert')
 
-  await c.env.DB.batch(statements)
+  if (flowEntries.length > 0) {
+    const { error: flowErr } = await supabase.from('period_logs').insert(
+      flowEntries.map(([logDate, flow]) => ({
+        cycle_id: cycleId,
+        user_id: user.id,
+        log_date: logDate,
+        flow_intensity: flow,
+        created_at: nowIso,
+        updated_at: nowIso,
+      })),
+    )
+    if (flowErr) {
+      await supabase.from('cycle_logs').delete().eq('id', cycleId).eq('user_id', user.id)
+      assertNoDbError(flowErr, 'cycles.insertPeriodLogs')
+    }
+  }
 
   return c.json(
     {
@@ -119,11 +127,14 @@ cycleRoutes.put('/:id', async (c) => {
   const parsed = await parseJsonBody(c, cycleSchema)
   if (!parsed.ok) return parsed.response
 
-  const existing = await c.env.DB.prepare(
-    'SELECT id, created_at FROM cycle_logs WHERE id = ? AND user_id = ?',
-  )
-    .bind(id, user.id)
-    .first<{ id: string; created_at: string }>()
+  const supabase = getSupabase(c.env)
+  const { data: existing, error: lookupErr } = await supabase
+    .from('cycle_logs')
+    .select('id, created_at')
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .maybeSingle()
+  assertNoDbError(lookupErr, 'cycles.lookup')
 
   if (!existing) {
     return c.json({ error: 'Cycle record not found' }, 404)
@@ -133,25 +144,38 @@ cycleRoutes.put('/:id', async (c) => {
   const d = parsed.data
   const flowEntries = Object.entries(d.flowByDate ?? {})
 
-  const statements = [
-    c.env.DB.prepare(
-      `UPDATE cycle_logs
-       SET start_date = ?, end_date = ?, notes = ?, updated_at = ?
-       WHERE id = ? AND user_id = ?`,
-    ).bind(d.startDate, d.endDate ?? null, d.notes ?? null, nowIso, id, user.id),
-    c.env.DB.prepare('DELETE FROM period_logs WHERE cycle_id = ? AND user_id = ?').bind(
-      id,
-      user.id,
-    ),
-    ...flowEntries.map(([logDate, flow]) =>
-      c.env.DB.prepare(
-        `INSERT INTO period_logs (id, cycle_id, user_id, log_date, flow_intensity, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(crypto.randomUUID(), id, user.id, logDate, flow, nowIso, nowIso),
-    ),
-  ]
+  const { error: updateErr } = await supabase
+    .from('cycle_logs')
+    .update({
+      start_date: d.startDate,
+      end_date: d.endDate ?? null,
+      notes: d.notes ?? null,
+      updated_at: nowIso,
+    })
+    .eq('id', id)
+    .eq('user_id', user.id)
+  assertNoDbError(updateErr, 'cycles.update')
 
-  await c.env.DB.batch(statements)
+  const { error: delFlowErr } = await supabase
+    .from('period_logs')
+    .delete()
+    .eq('cycle_id', id)
+    .eq('user_id', user.id)
+  assertNoDbError(delFlowErr, 'cycles.deletePeriodLogs')
+
+  if (flowEntries.length > 0) {
+    const { error: insFlowErr } = await supabase.from('period_logs').insert(
+      flowEntries.map(([logDate, flow]) => ({
+        cycle_id: id,
+        user_id: user.id,
+        log_date: logDate,
+        flow_intensity: flow,
+        created_at: nowIso,
+        updated_at: nowIso,
+      })),
+    )
+    assertNoDbError(insFlowErr, 'cycles.insertPeriodLogs')
+  }
 
   return c.json({
     cycle: {
@@ -169,12 +193,17 @@ cycleRoutes.put('/:id', async (c) => {
 cycleRoutes.delete('/:id', async (c) => {
   const user = c.get('user')
   const id = c.req.param('id')
+  const supabase = getSupabase(c.env)
 
-  const res = await c.env.DB.prepare('DELETE FROM cycle_logs WHERE id = ? AND user_id = ?')
-    .bind(id, user.id)
-    .run()
+  const { data: deleted, error } = await supabase
+    .from('cycle_logs')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('id')
+  assertNoDbError(error, 'cycles.delete')
 
-  if (!res.meta.changes) {
+  if (!deleted || deleted.length === 0) {
     return c.json({ error: 'Cycle record not found' }, 404)
   }
 

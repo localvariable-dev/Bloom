@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { requireAuth } from '../middleware/auth'
 import { parseJsonBody } from '../middleware/validation'
+import { assertNoDbError, getSupabase } from '../services/supabase'
 import type { AppVariables, Env } from '../types/env'
 
 const checkinSchema = z.object({
@@ -16,22 +17,17 @@ checkinRoutes.use('*', requireAuth)
 
 checkinRoutes.get('/', async (c) => {
   const user = c.get('user')
-  const res = await c.env.DB.prepare(
-    `SELECT id, log_date, mood, energy, created_at, updated_at
-     FROM daily_checkins WHERE user_id = ? ORDER BY log_date DESC`,
-  )
-    .bind(user.id)
-    .all<{
-      id: string
-      log_date: string
-      mood: string
-      energy: number
-      created_at: string
-      updated_at: string
-    }>()
+  const supabase = getSupabase(c.env)
+
+  const { data, error } = await supabase
+    .from('daily_checkins')
+    .select('id, log_date, mood, energy, created_at, updated_at')
+    .eq('user_id', user.id)
+    .order('log_date', { ascending: false })
+  assertNoDbError(error, 'checkins.list')
 
   return c.json({
-    checkins: (res.results || []).map((r) => ({
+    checkins: (data || []).map((r) => ({
       id: r.id,
       date: r.log_date,
       mood: r.mood,
@@ -47,38 +43,44 @@ checkinRoutes.post('/', async (c) => {
   const parsed = await parseJsonBody(c, checkinSchema)
   if (!parsed.ok) return parsed.response
 
+  const supabase = getSupabase(c.env)
   const d = parsed.data
   const nowIso = new Date().toISOString()
 
-  const existing = await c.env.DB.prepare(
-    'SELECT id, created_at FROM daily_checkins WHERE user_id = ? AND log_date = ?',
-  )
-    .bind(user.id, d.date)
-    .first<{ id: string; created_at: string }>()
+  const { data: existing, error: lookupErr } = await supabase
+    .from('daily_checkins')
+    .select('id')
+    .eq('user_id', user.id)
+    .eq('log_date', d.date)
+    .maybeSingle()
+  assertNoDbError(lookupErr, 'checkins.lookup')
 
-  const id = existing?.id ?? crypto.randomUUID()
-  const createdAt = existing?.created_at ?? nowIso
-
-  await c.env.DB.prepare(
-    `INSERT INTO daily_checkins (id, user_id, log_date, mood, energy, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id, log_date) DO UPDATE SET
-       mood = excluded.mood,
-       energy = excluded.energy,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(id, user.id, d.date, d.mood, d.energy, createdAt, nowIso)
-    .run()
+  const { data: row, error: upsertErr } = await supabase
+    .from('daily_checkins')
+    .upsert(
+      {
+        user_id: user.id,
+        log_date: d.date,
+        mood: d.mood,
+        energy: d.energy,
+        updated_at: nowIso,
+      },
+      { onConflict: 'user_id,log_date' },
+    )
+    .select('id, log_date, mood, energy, created_at, updated_at')
+    .single()
+  assertNoDbError(upsertErr, 'checkins.upsert')
+  if (!row) throw new Error('checkins.upsert: empty result')
 
   return c.json(
     {
       checkin: {
-        id,
-        date: d.date,
-        mood: d.mood,
-        energy: d.energy,
-        createdAt,
-        updatedAt: nowIso,
+        id: row.id,
+        date: row.log_date,
+        mood: row.mood,
+        energy: row.energy,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
       },
     },
     existing ? 200 : 201,

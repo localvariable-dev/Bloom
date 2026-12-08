@@ -20,6 +20,8 @@ export interface BloomContextValue {
   authUser: AuthUser | null
   isAuthLoading: boolean
   isDataLoading: boolean
+  isOnline: boolean
+  pendingSyncCount: number
   apiError: string | null
   profile: UserProfile | null
   cycles: PeriodRecord[]

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { requireAuth } from '../middleware/auth'
 import { parseJsonBody } from '../middleware/validation'
+import { assertNoDbError, getSupabase } from '../services/supabase'
 import type { AppVariables, Env } from '../types/env'
 
 const symptomSchema = z.object({
@@ -30,23 +31,17 @@ symptomRoutes.use('*', requireAuth)
 
 symptomRoutes.get('/', async (c) => {
   const user = c.get('user')
-  const res = await c.env.DB.prepare(
-    `SELECT id, symptom, severity, log_date, notes, created_at, updated_at
-     FROM symptom_logs WHERE user_id = ? ORDER BY log_date DESC`,
-  )
-    .bind(user.id)
-    .all<{
-      id: string
-      symptom: string
-      severity: number
-      log_date: string
-      notes: string | null
-      created_at: string
-      updated_at: string
-    }>()
+  const supabase = getSupabase(c.env)
+
+  const { data, error } = await supabase
+    .from('symptom_logs')
+    .select('id, symptom, severity, log_date, notes, created_at, updated_at')
+    .eq('user_id', user.id)
+    .order('log_date', { ascending: false })
+  assertNoDbError(error, 'symptoms.list')
 
   return c.json({
-    symptoms: (res.results || []).map((r) => ({
+    symptoms: (data || []).map((r) => ({
       id: r.id,
       symptom: r.symptom,
       severity: r.severity,
@@ -63,16 +58,22 @@ symptomRoutes.post('/', async (c) => {
   const parsed = await parseJsonBody(c, symptomSchema)
   if (!parsed.ok) return parsed.response
 
+  const supabase = getSupabase(c.env)
   const id = crypto.randomUUID()
   const nowIso = new Date().toISOString()
   const d = parsed.data
 
-  await c.env.DB.prepare(
-    `INSERT INTO symptom_logs (id, user_id, symptom, severity, log_date, notes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(id, user.id, d.symptom, d.severity, d.date, d.notes ?? null, nowIso, nowIso)
-    .run()
+  const { error } = await supabase.from('symptom_logs').insert({
+    id,
+    user_id: user.id,
+    symptom: d.symptom,
+    severity: d.severity,
+    log_date: d.date,
+    notes: d.notes ?? null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  })
+  assertNoDbError(error, 'symptoms.insert')
 
   return c.json(
     {
@@ -96,26 +97,28 @@ symptomRoutes.put('/:id', async (c) => {
   const parsed = await parseJsonBody(c, symptomSchema)
   if (!parsed.ok) return parsed.response
 
-  const existing = await c.env.DB.prepare(
-    'SELECT id, created_at FROM symptom_logs WHERE id = ? AND user_id = ?',
-  )
-    .bind(id, user.id)
-    .first<{ id: string; created_at: string }>()
-
-  if (!existing) {
-    return c.json({ error: 'Symptom record not found' }, 404)
-  }
-
+  const supabase = getSupabase(c.env)
   const nowIso = new Date().toISOString()
   const d = parsed.data
 
-  await c.env.DB.prepare(
-    `UPDATE symptom_logs
-     SET symptom = ?, severity = ?, log_date = ?, notes = ?, updated_at = ?
-     WHERE id = ? AND user_id = ?`,
-  )
-    .bind(d.symptom, d.severity, d.date, d.notes ?? null, nowIso, id, user.id)
-    .run()
+  const { data: updated, error } = await supabase
+    .from('symptom_logs')
+    .update({
+      symptom: d.symptom,
+      severity: d.severity,
+      log_date: d.date,
+      notes: d.notes ?? null,
+      updated_at: nowIso,
+    })
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('created_at')
+    .maybeSingle()
+  assertNoDbError(error, 'symptoms.update')
+
+  if (!updated) {
+    return c.json({ error: 'Symptom record not found' }, 404)
+  }
 
   return c.json({
     symptom: {
@@ -124,7 +127,7 @@ symptomRoutes.put('/:id', async (c) => {
       severity: d.severity,
       date: d.date,
       notes: d.notes ?? undefined,
-      createdAt: existing.created_at,
+      createdAt: updated.created_at,
       updatedAt: nowIso,
     },
   })
@@ -133,12 +136,17 @@ symptomRoutes.put('/:id', async (c) => {
 symptomRoutes.delete('/:id', async (c) => {
   const user = c.get('user')
   const id = c.req.param('id')
+  const supabase = getSupabase(c.env)
 
-  const res = await c.env.DB.prepare('DELETE FROM symptom_logs WHERE id = ? AND user_id = ?')
-    .bind(id, user.id)
-    .run()
+  const { data: deleted, error } = await supabase
+    .from('symptom_logs')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('id')
+  assertNoDbError(error, 'symptoms.delete')
 
-  if (!res.meta.changes) {
+  if (!deleted || deleted.length === 0) {
     return c.json({ error: 'Symptom record not found' }, 404)
   }
 

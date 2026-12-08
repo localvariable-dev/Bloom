@@ -14,18 +14,23 @@ interface ModalProps {
 export function Modal({ open, onClose, title, description, children, className }: ModalProps) {
   useEffect(() => {
     if (!open) return
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', handleKey)
-    return () => window.removeEventListener('keydown', handleKey)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', handleKey)
+    }
   }, [open, onClose])
 
   if (!open) return null
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#292321]/35 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#292321]/35 p-2 backdrop-blur-[2px] sm:items-center sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -33,7 +38,7 @@ export function Modal({ open, onClose, title, description, children, className }
     >
       <div
         className={cn(
-          'max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[var(--bloom-border-strong)] bg-raised p-6 shadow-[var(--bloom-shadow-md)]',
+          'max-h-[90dvh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-2xl border border-[var(--bloom-border-strong)] bg-raised p-5 shadow-[var(--bloom-shadow-md)] sm:p-6',
           className,
         )}
         onClick={(e) => e.stopPropagation()}

@@ -2,7 +2,7 @@ import type { InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes 
 import { cn } from '@/utils/cn'
 
 const baseFieldClass =
-  'w-full rounded-xl border border-[var(--bloom-border-strong)] bg-raised px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/60 transition-colors focus:border-accent focus:outline-none'
+  'w-full rounded-xl border border-[var(--bloom-border-strong)] bg-raised px-3.5 py-2.5 text-base sm:text-sm text-ink placeholder:text-ink-muted/60 transition-colors focus:border-accent focus:outline-none'
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return <input className={cn(baseFieldClass, className)} {...props} />

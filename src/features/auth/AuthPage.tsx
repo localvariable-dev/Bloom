@@ -1,66 +1,127 @@
-import { zodResolver } from '@hookform/resolvers/zod'
-import { Flower2, Lock, ShieldCheck } from 'lucide-react'
-import { useState } from 'react'
-import { useForm } from 'react-hook-form'
-import { z } from 'zod'
-import { Button } from '@/components/ui/Button'
+import { Flower2, ShieldCheck } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Card } from '@/components/ui/Card'
-import { FieldLabel, Input } from '@/components/ui/Input'
 import { useToast } from '@/components/ui/Toast'
 import { useBloomStore } from '@/hooks/useBloomStore'
 
-const authSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address'),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
-  preferredName: z.string().trim().max(40).optional(),
-})
+interface GoogleCredentialResponse {
+  credential?: string
+}
 
-type AuthFormValues = z.infer<typeof authSchema>
+interface GoogleIdApi {
+  initialize: (config: {
+    client_id: string
+    callback: (response: GoogleCredentialResponse) => void
+  }) => void
+  renderButton: (
+    parent: HTMLElement,
+    options: {
+      theme?: 'outline' | 'filled_blue' | 'filled_black'
+      size?: 'large' | 'medium' | 'small'
+      shape?: 'rectangular' | 'pill' | 'circle' | 'square'
+      text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin'
+      width?: number
+    },
+  ) => void
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: GoogleIdApi
+      }
+    }
+  }
+}
+
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
 
 export function AuthPage() {
-  const { login, register: registerAccount } = useBloomStore()
+  const { loginWithGoogle } = useBloomStore()
   const { toast } = useToast()
 
-  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const buttonRef = useRef<HTMLDivElement | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<AuthFormValues>({
-    resolver: zodResolver(authSchema),
-    defaultValues: {
-      email: '',
-      password: '',
-      preferredName: '',
-    },
-  })
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID) return
 
-  const onSubmit = async (values: AuthFormValues) => {
-    setSubmitting(true)
-    setServerError(null)
-    try {
-      if (mode === 'login') {
-        await login(values.email, values.password)
-        toast({ title: 'Welcome back to BLOOM' })
-      } else {
-        await registerAccount(values.email, values.password, values.preferredName)
-        toast({
-          title: 'Account created',
-          description: 'Your encrypted session is active.',
-        })
-      }
-    } catch (err) {
-      setServerError(err instanceof Error ? err.message : 'Authentication failed')
-    } finally {
-      setSubmitting(false)
+    let cancelled = false
+
+    const initGoogleButton = () => {
+      if (cancelled) return
+      const gsi = window.google?.accounts?.id
+      if (!gsi || !buttonRef.current) return
+
+      gsi.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: async (response: GoogleCredentialResponse) => {
+          if (!response.credential) {
+            setServerError('Google did not return a sign-in token. Please try again.')
+            return
+          }
+          setSubmitting(true)
+          setServerError(null)
+          try {
+            await loginWithGoogle(response.credential)
+            toast({ title: 'Welcome to BLOOM' })
+          } catch (err) {
+            setServerError(err instanceof Error ? err.message : 'Google authentication failed')
+          } finally {
+            setSubmitting(false)
+          }
+        },
+      })
+
+      buttonRef.current.innerHTML = ''
+      gsi.renderButton(buttonRef.current, {
+        theme: 'outline',
+        size: 'large',
+        shape: 'pill',
+        text: 'continue_with',
+        width: 320,
+      })
     }
-  }
+
+    if (window.google?.accounts?.id) {
+      initGoogleButton()
+      return () => {
+        cancelled = true
+      }
+    }
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]',
+    )
+    if (existingScript) {
+      existingScript.addEventListener('load', initGoogleButton)
+      return () => {
+        cancelled = true
+        existingScript.removeEventListener('load', initGoogleButton)
+      }
+    }
+
+    const script = document.createElement('script')
+    script.src = 'https://accounts.google.com/gsi/client'
+    script.async = true
+    script.defer = true
+    script.onload = initGoogleButton
+    script.onerror = () => {
+      if (!cancelled) {
+        setServerError('Could not load Google Sign-In. Check your internet connection.')
+      }
+    }
+    document.head.appendChild(script)
+
+    return () => {
+      cancelled = true
+    }
+  }, [loginWithGoogle, toast])
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 py-12">
+    <div className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-12">
       <div className="w-full max-w-md space-y-6">
         <div className="text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-blush text-accent">
@@ -68,106 +129,40 @@ export function AuthPage() {
           </div>
           <h1 className="font-serif text-4xl text-ink">BLOOM</h1>
           <p className="mt-2 text-sm text-ink-muted">
-            {mode === 'login'
-              ? 'Sign in to access your private cycle & wellness records.'
-              : 'Create a private account backed by Cloudflare D1.'}
+            Sign in with your Google account to access your private cycle &amp; wellness records.
           </p>
         </div>
 
         <Card className="p-6 sm:p-8">
-          <div className="mb-6 grid grid-cols-2 gap-2 rounded-xl bg-canvas p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login')
-                setServerError(null)
-              }}
-              className={`rounded-lg py-2 text-xs font-medium transition-colors ${
-                mode === 'login' ? 'bg-raised text-ink shadow-sm' : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register')
-                setServerError(null)
-              }}
-              className={`rounded-lg py-2 text-xs font-medium transition-colors ${
-                mode === 'register'
-                  ? 'bg-raised text-ink shadow-sm'
-                  : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
-
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-            {mode === 'register' && (
-              <div>
-                <FieldLabel htmlFor="authName" optional>
-                  Preferred Name
-                </FieldLabel>
-                <Input
-                  id="authName"
-                  placeholder="e.g. Maya"
-                  autoComplete="given-name"
-                  {...register('preferredName')}
+          <div className="flex flex-col items-center space-y-4">
+            {GOOGLE_CLIENT_ID ? (
+              <>
+                <div
+                  ref={buttonRef}
+                  className="flex min-h-[44px] w-full items-center justify-center"
                 />
+                {submitting && (
+                  <p className="text-xs text-ink-muted">Verifying your Google account...</p>
+                )}
+              </>
+            ) : (
+              <div className="w-full rounded-xl border border-accent/30 bg-blush/50 px-4 py-3 text-center text-xs text-accent">
+                Google Sign-In is awaiting <code>VITE_GOOGLE_CLIENT_ID</code> configuration.
               </div>
             )}
 
-            <div>
-              <FieldLabel htmlFor="authEmail">Email Address</FieldLabel>
-              <Input
-                id="authEmail"
-                type="email"
-                placeholder="you@example.com"
-                autoComplete="email"
-                {...register('email')}
-              />
-              {errors.email && <p className="mt-1 text-xs text-accent">{errors.email.message}</p>}
-            </div>
-
-            <div>
-              <FieldLabel htmlFor="authPassword">Password</FieldLabel>
-              <Input
-                id="authPassword"
-                type="password"
-                placeholder="At least 8 characters"
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                {...register('password')}
-              />
-              {errors.password && (
-                <p className="mt-1 text-xs text-accent">{errors.password.message}</p>
-              )}
-            </div>
-
             {serverError && (
-              <div className="rounded-xl border border-accent/30 bg-blush/50 px-3.5 py-2.5 text-xs text-accent">
+              <div className="w-full rounded-xl border border-accent/30 bg-blush/50 px-3.5 py-2.5 text-center text-xs text-accent">
                 {serverError}
               </div>
             )}
-
-            <Button type="submit" className="w-full" size="lg" disabled={submitting}>
-              <Lock className="h-4 w-4" />
-              {submitting
-                ? mode === 'login'
-                  ? 'Signing in...'
-                  : 'Creating account...'
-                : mode === 'login'
-                  ? 'Sign In'
-                  : 'Create Account'}
-            </Button>
-          </form>
+          </div>
 
           <div className="mt-6 flex items-start gap-2.5 rounded-xl bg-canvas/75 p-3 text-[11px] leading-relaxed text-ink-muted">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
             <span>
-              Protected with HTTP-only session cookies and PBKDF2 password hashing. Passwords and
-              session tokens are never stored in browser localStorage.
+              Protected with verified Google Sign-In and HTTP-only session cookies. Your health
+              records stay private in your Bloom database and cache locally for offline use.
             </span>
           </div>
         </Card>

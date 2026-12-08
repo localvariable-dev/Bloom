@@ -2,3 +2,5 @@
 SESSION_SECRET=replace-with-a-random-32-byte-secret-for-local-dev
 FRONTEND_ORIGIN=http://localhost:5173
 COOKIE_SECURE=false
+SUPABASE_SERVICE_KEY=your-supabase-service-role-key
+GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com

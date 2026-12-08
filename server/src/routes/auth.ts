@@ -7,163 +7,139 @@ import {
   setSessionCookie,
 } from '../middleware/auth'
 import { parseJsonBody } from '../middleware/validation'
-import {
-  generateSessionToken,
-  hashPassword,
-  hashSessionToken,
-  verifyPassword,
-} from '../services/crypto'
+import { generateSessionToken, hashSessionToken } from '../services/crypto'
 import { rateLimit } from '../services/rateLimit'
 import { assertNoDbError, getSupabase } from '../services/supabase'
 import type { AppVariables, Env } from '../types/env'
 
-const registerSchema = z.object({
-  email: z.string().trim().email('Valid email is required').max(160),
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(128, 'Password is too long'),
-  preferredName: z.string().trim().max(40).optional(),
+const googleAuthSchema = z.object({
+  credential: z.string().trim().min(20, 'Valid Google ID token is required'),
 })
 
-const loginSchema = z.object({
-  email: z.string().trim().email('Valid email is required'),
-  password: z.string().min(1, 'Password is required'),
-})
+interface GoogleTokenInfo {
+  aud?: string
+  iss?: string
+  email?: string
+  email_verified?: boolean | string
+  given_name?: string
+  name?: string
+  exp?: string
+}
 
 export const authRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>()
 
 authRoutes.post(
-  '/register',
-  rateLimit({ bucket: 'auth-register', limit: 10, windowSeconds: 60 }),
+  '/google',
+  rateLimit({ bucket: 'auth-google', limit: 20, windowSeconds: 60 }),
   async (c) => {
-    const parsed = await parseJsonBody(c, registerSchema)
+    const expectedClientId = c.env.GOOGLE_CLIENT_ID?.trim()
+    if (!expectedClientId) {
+      return c.json({ error: 'Google Sign-In is not configured on the server' }, 500)
+    }
+
+    const parsed = await parseJsonBody(c, googleAuthSchema)
     if (!parsed.ok) return parsed.response
 
-    const email = parsed.data.email.toLowerCase()
-    const supabase = getSupabase(c.env)
-
-    const { data: existing, error: existingErr } = await supabase
-      .from('users')
-      .select('id')
-      .eq('email', email)
-      .maybeSingle()
-    assertNoDbError(existingErr, 'register.checkExisting')
-
-    if (existing) {
-      return c.json({ error: 'An account with this email already exists' }, 409)
-    }
-
-    const userId = crypto.randomUUID()
-    const nowIso = new Date().toISOString()
-    const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString()
-
-    const { hash, salt } = await hashPassword(parsed.data.password)
-    const rawToken = generateSessionToken()
-    const secret = c.env.SESSION_SECRET || 'dev-fallback-secret'
-    const tokenHash = await hashSessionToken(rawToken, secret)
-    const preferredName = parsed.data.preferredName?.trim() || 'Friend'
-
-    const { error: userErr } = await supabase.from('users').insert({
-      id: userId,
-      email,
-      password_hash: hash,
-      password_salt: salt,
-      created_at: nowIso,
-      updated_at: nowIso,
-    })
-    assertNoDbError(userErr, 'register.insertUser')
-
-    const [profileRes, settingsRes, sessionRes] = await Promise.all([
-      supabase.from('profiles').insert({
-        user_id: userId,
-        preferred_name: preferredName,
-        average_cycle_length: 29,
-        average_period_duration: 5,
-        cycle_regularity: 'regular',
-        tracking_goals: [],
-        onboarding_completed: false,
-        created_at: nowIso,
-        updated_at: nowIso,
-      }),
-      supabase.from('user_settings').insert({
-        user_id: userId,
-        theme: 'warm-editorial',
-        period_reminder: true,
-        period_reminder_days_before: 2,
-        daily_checkin_reminder: true,
-        symptom_log_reminder: false,
-        updated_at: nowIso,
-      }),
-      supabase.from('sessions').insert({
-        user_id: userId,
-        token_hash: tokenHash,
-        expires_at: expiresAt,
-        created_at: nowIso,
-      }),
-    ])
-
-    const childErr = profileRes.error || settingsRes.error || sessionRes.error
-    if (childErr) {
-      await supabase.from('users').delete().eq('id', userId)
-      assertNoDbError(childErr, 'register.initUserRecords')
-    }
-
-    setSessionCookie(c, rawToken)
-
-    return c.json(
-      {
-        user: { id: userId, email },
-      },
-      201,
+    const verifyRes = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(parsed.data.credential)}`,
     )
-  },
-)
+    if (!verifyRes.ok) {
+      return c.json({ error: 'Invalid or expired Google token' }, 401)
+    }
 
-authRoutes.post(
-  '/login',
-  rateLimit({ bucket: 'auth-login', limit: 15, windowSeconds: 60 }),
-  async (c) => {
-    const parsed = await parseJsonBody(c, loginSchema)
-    if (!parsed.ok) return parsed.response
+    const tokenInfo = (await verifyRes.json()) as GoogleTokenInfo
+    const isValidIssuer =
+      tokenInfo.iss === 'accounts.google.com' || tokenInfo.iss === 'https://accounts.google.com'
+    const isVerifiedEmail =
+      tokenInfo.email_verified === true || tokenInfo.email_verified === 'true'
+    const expSec = Number.parseInt(tokenInfo.exp || '0', 10)
 
-    const email = parsed.data.email.toLowerCase()
+    if (
+      tokenInfo.aud !== expectedClientId ||
+      !isValidIssuer ||
+      !tokenInfo.email ||
+      !isVerifiedEmail ||
+      expSec <= Math.floor(Date.now() / 1000)
+    ) {
+      return c.json({ error: 'Google token verification failed' }, 401)
+    }
+
+    const email = tokenInfo.email.toLowerCase()
     const supabase = getSupabase(c.env)
 
-    const { data: user, error: userErr } = await supabase
+    const { data: existingUser, error: lookupErr } = await supabase
       .from('users')
-      .select('id, email, password_hash, password_salt')
+      .select('id, email')
       .eq('email', email)
       .maybeSingle()
-    assertNoDbError(userErr, 'login.lookupUser')
+    assertNoDbError(lookupErr, 'googleAuth.lookupUser')
 
-    if (!user) {
-      return c.json({ error: 'Invalid email or password' }, 401)
-    }
-
-    const valid = await verifyPassword(parsed.data.password, user.password_hash, user.password_salt)
-    if (!valid) {
-      return c.json({ error: 'Invalid email or password' }, 401)
-    }
-
+    let userId = existingUser?.id
     const nowIso = new Date().toISOString()
+
+    if (!userId) {
+      userId = crypto.randomUUID()
+      const preferredName = (tokenInfo.given_name || tokenInfo.name || 'Friend')
+        .trim()
+        .slice(0, 40)
+
+      const { error: userErr } = await supabase.from('users').insert({
+        id: userId,
+        email,
+        password_hash: 'google-oauth',
+        password_salt: 'google-oauth',
+        created_at: nowIso,
+        updated_at: nowIso,
+      })
+      assertNoDbError(userErr, 'googleAuth.insertUser')
+
+      const [profileRes, settingsRes] = await Promise.all([
+        supabase.from('profiles').insert({
+          user_id: userId,
+          preferred_name: preferredName || 'Friend',
+          average_cycle_length: 29,
+          average_period_duration: 5,
+          cycle_regularity: 'regular',
+          tracking_goals: [],
+          onboarding_completed: false,
+          created_at: nowIso,
+          updated_at: nowIso,
+        }),
+        supabase.from('user_settings').insert({
+          user_id: userId,
+          theme: 'warm-editorial',
+          period_reminder: true,
+          period_reminder_days_before: 2,
+          daily_checkin_reminder: true,
+          symptom_log_reminder: false,
+          updated_at: nowIso,
+        }),
+      ])
+
+      const initErr = profileRes.error || settingsRes.error
+      if (initErr) {
+        await supabase.from('users').delete().eq('id', userId)
+        assertNoDbError(initErr, 'googleAuth.initUserRecords')
+      }
+    }
+
     const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString()
     const rawToken = generateSessionToken()
     const secret = c.env.SESSION_SECRET || 'dev-fallback-secret'
     const tokenHash = await hashSessionToken(rawToken, secret)
 
     const { error: sessionErr } = await supabase.from('sessions').insert({
-      user_id: user.id,
+      user_id: userId,
       token_hash: tokenHash,
       expires_at: expiresAt,
       created_at: nowIso,
     })
-    assertNoDbError(sessionErr, 'login.createSession')
+    assertNoDbError(sessionErr, 'googleAuth.createSession')
 
     setSessionCookie(c, rawToken)
 
     return c.json({
-      user: { id: user.id, email: user.email },
+      user: { id: userId, email },
     })
   },
 )

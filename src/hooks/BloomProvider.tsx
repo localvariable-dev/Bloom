@@ -258,24 +258,11 @@ export function BloomProvider({ children }: { children: ReactNode }) {
     [authUser, toast],
   )
 
-  const login = useCallback(
-    async (email: string, password: string) => {
-      const res = await apiRequest<{ user: AuthUser }>('/api/auth/login', {
+  const loginWithGoogle = useCallback(
+    async (credential: string) => {
+      const res = await apiRequest<{ user: AuthUser }>('/api/auth/google', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
-      })
-      setAuthUser(res.user)
-      offlineStore.setLastUser(res.user)
-      await loadAllUserData(res.user.id)
-    },
-    [loadAllUserData],
-  )
-
-  const register = useCallback(
-    async (email: string, password: string, preferredName?: string) => {
-      const res = await apiRequest<{ user: AuthUser }>('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({ email, password, preferredName }),
+        body: JSON.stringify({ credential }),
       })
       setAuthUser(res.user)
       offlineStore.setLastUser(res.user)
@@ -820,8 +807,7 @@ export function BloomProvider({ children }: { children: ReactNode }) {
         community,
         settings,
         cycleSummary,
-        login,
-        register,
+        loginWithGoogle,
         logout,
         deleteAccount,
         saveProfile,

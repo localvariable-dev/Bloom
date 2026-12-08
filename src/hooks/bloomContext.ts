@@ -31,8 +31,7 @@ export interface BloomContextValue {
   community: CommunityPost[]
   settings: AppSettings
   cycleSummary: ComputedCycleSummary
-  login: (email: string, password: string) => Promise<void>
-  register: (email: string, password: string, preferredName?: string) => Promise<void>
+  loginWithGoogle: (credential: string) => Promise<void>
   logout: () => Promise<void>
   deleteAccount: () => Promise<void>
   saveProfile: (profile: UserProfile) => Promise<void>

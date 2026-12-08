@@ -1,5 +1,6 @@
 import { Flower2, ShieldCheck } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { useToast } from '@/components/ui/Toast'
 import { useBloomStore } from '@/hooks/useBloomStore'
@@ -32,10 +33,17 @@ declare global {
         id?: GoogleIdApi
       }
     }
+    Capacitor?: {
+      isNativePlatform?: () => boolean
+    }
   }
 }
 
 const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
+
+function isNativeCapacitor(): boolean {
+  return Boolean(typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.())
+}
 
 export function AuthPage() {
   const { loginWithGoogle } = useBloomStore()
@@ -44,9 +52,45 @@ export function AuthPage() {
   const buttonRef = useRef<HTMLDivElement | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
+  const isNative = isNativeCapacitor()
 
+  // Handle OAuth redirect callback (#id_token=...) used by Android APK WebView
   useEffect(() => {
-    if (!GOOGLE_CLIENT_ID) return
+    const hash = window.location.hash
+    if (!hash || hash.length < 2) return
+
+    const params = new URLSearchParams(hash.slice(1))
+    const idToken = params.get('id_token')
+    const oauthError = params.get('error')
+
+    if (!idToken && !oauthError) return
+
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+
+    if (oauthError) {
+      setServerError(`Google Sign-In error: ${oauthError}`)
+      return
+    }
+
+    if (idToken) {
+      setSubmitting(true)
+      setServerError(null)
+      void loginWithGoogle(idToken)
+        .then(() => {
+          toast({ title: 'Welcome to BLOOM' })
+        })
+        .catch((err) => {
+          setServerError(err instanceof Error ? err.message : 'Google authentication failed')
+        })
+        .finally(() => {
+          setSubmitting(false)
+        })
+    }
+  }, [loginWithGoogle, toast])
+
+  // Web browsers: render Google Identity Services button
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID || isNative) return
 
     let cancelled = false
 
@@ -118,7 +162,20 @@ export function AuthPage() {
     return () => {
       cancelled = true
     }
-  }, [loginWithGoogle, toast])
+  }, [isNative, loginWithGoogle, toast])
+
+  const handleNativeGoogleRedirect = () => {
+    if (!GOOGLE_CLIENT_ID) return
+    const nonce = crypto.randomUUID()
+    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth')
+    authUrl.searchParams.set('client_id', GOOGLE_CLIENT_ID)
+    authUrl.searchParams.set('redirect_uri', window.location.origin)
+    authUrl.searchParams.set('response_type', 'id_token')
+    authUrl.searchParams.set('scope', 'openid email profile')
+    authUrl.searchParams.set('nonce', nonce)
+    authUrl.searchParams.set('prompt', 'select_account')
+    window.location.href = authUrl.toString()
+  }
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-12">
@@ -136,15 +193,27 @@ export function AuthPage() {
         <Card className="p-6 sm:p-8">
           <div className="flex flex-col items-center space-y-4">
             {GOOGLE_CLIENT_ID ? (
-              <>
-                <div
-                  ref={buttonRef}
-                  className="flex min-h-[44px] w-full items-center justify-center"
-                />
-                {submitting && (
-                  <p className="text-xs text-ink-muted">Verifying your Google account...</p>
-                )}
-              </>
+              isNative ? (
+                <Button
+                  type="button"
+                  size="lg"
+                  className="w-full"
+                  disabled={submitting}
+                  onClick={handleNativeGoogleRedirect}
+                >
+                  {submitting ? 'Signing in...' : 'Continue with Google'}
+                </Button>
+              ) : (
+                <>
+                  <div
+                    ref={buttonRef}
+                    className="flex min-h-[44px] w-full items-center justify-center"
+                  />
+                  {submitting && (
+                    <p className="text-xs text-ink-muted">Verifying your Google account...</p>
+                  )}
+                </>
+              )
             ) : (
               <div className="w-full rounded-xl border border-accent/30 bg-blush/50 px-4 py-3 text-center text-xs text-accent">
                 Google Sign-In is awaiting <code>VITE_GOOGLE_CLIENT_ID</code> configuration.

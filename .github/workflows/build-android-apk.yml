@@ -37,7 +37,7 @@ jobs:
 
       - name: Install Capacitor, initialize Bloom!, and generate Android icons
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/browser @capacitor/assets
+          npm install --no-save @capacitor/cli @capacitor/android @capacitor/assets
           npx cap init "Bloom!" "in.kimick.bloom" --web-dir=dist
           npx cap add android
           npx cap sync android

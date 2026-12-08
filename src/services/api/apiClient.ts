@@ -1,11 +1,10 @@
+import { Capacitor } from '@capacitor/core'
+
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
 const NATIVE_SESSION_KEY = 'bloom:native:session_token'
 
 function isNativeCapacitor(): boolean {
-  return Boolean(
-    typeof window !== 'undefined' &&
-      (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.(),
-  )
+  return Capacitor.isNativePlatform()
 }
 
 export function setNativeSessionToken(token: string | null): void {

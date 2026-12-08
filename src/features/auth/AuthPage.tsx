@@ -1,5 +1,8 @@
+import { App } from '@capacitor/app'
+import { Browser } from '@capacitor/browser'
+import { Capacitor } from '@capacitor/core'
 import { Flower2, ShieldCheck } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { useToast } from '@/components/ui/Toast'
@@ -33,86 +36,86 @@ declare global {
         id?: GoogleIdApi
       }
     }
-    Capacitor?: {
-      isNativePlatform?: () => boolean
-      Plugins?: {
-        App?: {
-          addListener?: (
-            eventName: string,
-            listenerFunc: (data: { url?: string }) => void,
-          ) => Promise<{ remove: () => Promise<void> }>
-        }
-        Browser?: {
-          open?: (options: { url: string }) => Promise<void>
-          close?: () => Promise<void>
-        }
-      }
-    }
   }
 }
 
 const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
-
-function isNativeCapacitor(): boolean {
-  return Boolean(typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.())
-}
 
 export function AuthPage() {
   const { loginWithGoogle } = useBloomStore()
   const { toast } = useToast()
 
   const buttonRef = useRef<HTMLDivElement | null>(null)
+  const handledUrlRef = useRef<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
-  const isNative = isNativeCapacitor()
+  const isNative = Capacitor.isNativePlatform()
 
-  const handleTokenCallback = (rawUrl: string) => {
-    try {
-      const parsed = new URL(rawUrl.replace('in.kimick.bloom://', 'https://bloom.local/'))
-      const hashParams = new URLSearchParams((parsed.hash || '').replace(/^#/, ''))
-      const idToken = hashParams.get('id_token')
-      const oauthError = hashParams.get('error') || parsed.searchParams.get('error')
+  const handleTokenCallback = useCallback(
+    (rawUrl: string) => {
+      if (!rawUrl.startsWith('in.kimick.bloom://auth')) return
+      if (handledUrlRef.current === rawUrl) return
+      handledUrlRef.current = rawUrl
 
-      if (oauthError) {
-        setServerError(`Google Sign-In error: ${oauthError}`)
-        return
+      try {
+        const parsed = new URL(rawUrl.replace('in.kimick.bloom://', 'https://bloom.local/'))
+        const hashParams = new URLSearchParams((parsed.hash || '').replace(/^#/, ''))
+        const idToken = hashParams.get('id_token')
+        const oauthError = hashParams.get('error') || parsed.searchParams.get('error')
+
+        if (oauthError) {
+          setServerError(`Google Sign-In error: ${oauthError}`)
+          return
+        }
+        if (!idToken) {
+          setServerError('Google Sign-In did not return an ID token. Please try again.')
+          return
+        }
+
+        setSubmitting(true)
+        setServerError(null)
+        void loginWithGoogle(idToken)
+          .then(() => {
+            toast({ title: 'Welcome to BLOOM' })
+          })
+          .catch((err) => {
+            setServerError(err instanceof Error ? err.message : 'Google authentication failed')
+          })
+          .finally(() => {
+            setSubmitting(false)
+          })
+      } catch {
+        setServerError('Invalid Google Sign-In callback URL.')
       }
-      if (!idToken) return
+    },
+    [loginWithGoogle, toast],
+  )
 
-      setSubmitting(true)
-      setServerError(null)
-      void loginWithGoogle(idToken)
-        .then(() => {
-          toast({ title: 'Welcome to BLOOM' })
-        })
-        .catch((err) => {
-          setServerError(err instanceof Error ? err.message : 'Google authentication failed')
-        })
-        .finally(() => {
-          setSubmitting(false)
-        })
-    } catch {
-      // ignore malformed URLs
-    }
-  }
-
-  // Handle OAuth deep-link callback in Android APK (in.kimick.bloom://auth#id_token=...)
+  // Handle OAuth deep-link callback in Android APK (warm + cold launch)
   useEffect(() => {
     if (!isNative) return
-    const appPlugin = window.Capacitor?.Plugins?.App
-    if (!appPlugin?.addListener) return
 
-    let handlePromise: Promise<{ remove: () => Promise<void> }> | undefined
-    handlePromise = appPlugin.addListener('appUrlOpen', (data) => {
-      if (!data?.url || !data.url.startsWith('in.kimick.bloom://auth')) return
-      void window.Capacitor?.Plugins?.Browser?.close?.()
-      handleTokenCallback(data.url)
+    let active = true
+
+    void App.getLaunchUrl().then((launch) => {
+      if (active && launch?.url) {
+        handleTokenCallback(launch.url)
+      }
+    })
+
+    const listenerPromise = App.addListener('appUrlOpen', ({ url }) => {
+      if (!active || !url) return
+      if (url.startsWith('in.kimick.bloom://auth')) {
+        void Browser.close().catch(() => {})
+        handleTokenCallback(url)
+      }
     })
 
     return () => {
-      void handlePromise?.then((h) => h.remove())
+      active = false
+      void listenerPromise.then((handle) => handle.remove())
     }
-  }, [isNative]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [handleTokenCallback, isNative])
 
   // Web browsers: render Google Identity Services button
   useEffect(() => {
@@ -192,6 +195,7 @@ export function AuthPage() {
 
   const handleNativeGoogleRedirect = () => {
     if (!GOOGLE_CLIENT_ID) return
+    handledUrlRef.current = null
     const nonce = crypto.randomUUID()
     const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth')
     authUrl.searchParams.set('client_id', GOOGLE_CLIENT_ID)
@@ -201,12 +205,7 @@ export function AuthPage() {
     authUrl.searchParams.set('nonce', nonce)
     authUrl.searchParams.set('prompt', 'select_account')
 
-    const browserPlugin = window.Capacitor?.Plugins?.Browser
-    if (browserPlugin?.open) {
-      void browserPlugin.open({ url: authUrl.toString() })
-    } else {
-      window.open(authUrl.toString(), '_system')
-    }
+    void Browser.open({ url: authUrl.toString() })
   }
 
   return (

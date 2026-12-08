@@ -140,6 +140,7 @@ authRoutes.post(
 
     return c.json({
       user: { id: userId, email },
+      sessionToken: rawToken,
     })
   },
 )

@@ -36,7 +36,9 @@ export async function requireAuth(
   c: Context<{ Bindings: Env; Variables: AppVariables }>,
   next: Next,
 ) {
-  const rawToken = getCookie(c, SESSION_COOKIE_NAME)
+  const authHeader = c.req.header('Authorization')
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : ''
+  const rawToken = getCookie(c, SESSION_COOKIE_NAME) || bearerToken
   if (!rawToken) {
     return c.json({ error: 'Authentication required' }, 401)
   }

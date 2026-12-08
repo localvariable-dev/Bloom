@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useToast } from '@/components/ui/Toast'
 import { createDemoBundle, DEFAULT_SETTINGS } from '@/data/demoData'
-import { apiRequest, ApiError } from '@/services/api/apiClient'
+import { apiRequest, ApiError, setNativeSessionToken } from '@/services/api/apiClient'
 import {
   flushUserOutbox,
   isOfflineOrNetworkError,
@@ -218,6 +218,7 @@ export function BloomProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (!active) return
         if (err instanceof ApiError && err.status === 401) {
+          setNativeSessionToken(null)
           const prevUser = offlineStore.getLastUser()
           if (prevUser) offlineStore.clearUserStorage(prevUser.id)
           offlineStore.setLastUser(null)
@@ -260,10 +261,11 @@ export function BloomProvider({ children }: { children: ReactNode }) {
 
   const loginWithGoogle = useCallback(
     async (credential: string) => {
-      const res = await apiRequest<{ user: AuthUser }>('/api/auth/google', {
+      const res = await apiRequest<{ user: AuthUser; sessionToken?: string }>('/api/auth/google', {
         method: 'POST',
         body: JSON.stringify({ credential }),
       })
+      if (res.sessionToken) setNativeSessionToken(res.sessionToken)
       setAuthUser(res.user)
       offlineStore.setLastUser(res.user)
       await loadAllUserData(res.user.id)
@@ -276,6 +278,7 @@ export function BloomProvider({ children }: { children: ReactNode }) {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' })
     } finally {
+      setNativeSessionToken(null)
       if (uid) offlineStore.clearUserStorage(uid)
       offlineStore.setLastUser(null)
       setAuthUser(null)
@@ -286,6 +289,7 @@ export function BloomProvider({ children }: { children: ReactNode }) {
   const deleteAccount = useCallback(async () => {
     const uid = authUser?.id
     await apiRequest('/api/auth/account', { method: 'DELETE' })
+    setNativeSessionToken(null)
     if (uid) offlineStore.clearUserStorage(uid)
     offlineStore.setLastUser(null)
     setAuthUser(null)

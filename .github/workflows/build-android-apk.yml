@@ -37,11 +37,24 @@ jobs:
 
       - name: Install Capacitor, initialize Bloom!, and generate Android icons
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor/assets
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor/app @capacitor/browser @capacitor/assets
           npx cap init "Bloom!" "in.kimick.bloom" --web-dir=dist
           npx cap add android
           npx cap sync android
           npx capacitor-assets generate --android --iconBackgroundColor '#F6E3DF' --splashBackgroundColor '#FBF7F4'
+          python3 - << 'EOF'
+          path = 'android/app/src/main/AndroidManifest.xml'
+          xml = open(path).read()
+          intent = '''            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="in.kimick.bloom" android:host="auth" />
+            </intent-filter>'''
+          if 'android:scheme="in.kimick.bloom"' not in xml:
+              xml = xml.replace('</activity>', intent + '\n        </activity>', 1)
+              open(path, 'w').write(xml)
+          EOF
 
       - name: Decode persistent Android signing keystore
         env:

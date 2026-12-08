@@ -35,6 +35,18 @@ declare global {
     }
     Capacitor?: {
       isNativePlatform?: () => boolean
+      Plugins?: {
+        App?: {
+          addListener?: (
+            eventName: string,
+            listenerFunc: (data: { url?: string }) => void,
+          ) => Promise<{ remove: () => Promise<void> }>
+        }
+        Browser?: {
+          open?: (options: { url: string }) => Promise<void>
+          close?: () => Promise<void>
+        }
+      }
     }
   }
 }
@@ -54,25 +66,19 @@ export function AuthPage() {
   const [serverError, setServerError] = useState<string | null>(null)
   const isNative = isNativeCapacitor()
 
-  // Handle OAuth redirect callback (#id_token=...) used by Android APK WebView
-  useEffect(() => {
-    const hash = window.location.hash
-    if (!hash || hash.length < 2) return
+  const handleTokenCallback = (rawUrl: string) => {
+    try {
+      const parsed = new URL(rawUrl.replace('in.kimick.bloom://', 'https://bloom.local/'))
+      const hashParams = new URLSearchParams((parsed.hash || '').replace(/^#/, ''))
+      const idToken = hashParams.get('id_token')
+      const oauthError = hashParams.get('error') || parsed.searchParams.get('error')
 
-    const params = new URLSearchParams(hash.slice(1))
-    const idToken = params.get('id_token')
-    const oauthError = params.get('error')
+      if (oauthError) {
+        setServerError(`Google Sign-In error: ${oauthError}`)
+        return
+      }
+      if (!idToken) return
 
-    if (!idToken && !oauthError) return
-
-    window.history.replaceState(null, '', window.location.pathname + window.location.search)
-
-    if (oauthError) {
-      setServerError(`Google Sign-In error: ${oauthError}`)
-      return
-    }
-
-    if (idToken) {
       setSubmitting(true)
       setServerError(null)
       void loginWithGoogle(idToken)
@@ -85,8 +91,28 @@ export function AuthPage() {
         .finally(() => {
           setSubmitting(false)
         })
+    } catch {
+      // ignore malformed URLs
     }
-  }, [loginWithGoogle, toast])
+  }
+
+  // Handle OAuth deep-link callback in Android APK (in.kimick.bloom://auth#id_token=...)
+  useEffect(() => {
+    if (!isNative) return
+    const appPlugin = window.Capacitor?.Plugins?.App
+    if (!appPlugin?.addListener) return
+
+    let handlePromise: Promise<{ remove: () => Promise<void> }> | undefined
+    handlePromise = appPlugin.addListener('appUrlOpen', (data) => {
+      if (!data?.url || !data.url.startsWith('in.kimick.bloom://auth')) return
+      void window.Capacitor?.Plugins?.Browser?.close?.()
+      handleTokenCallback(data.url)
+    })
+
+    return () => {
+      void handlePromise?.then((h) => h.remove())
+    }
+  }, [isNative]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Web browsers: render Google Identity Services button
   useEffect(() => {
@@ -169,12 +195,18 @@ export function AuthPage() {
     const nonce = crypto.randomUUID()
     const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth')
     authUrl.searchParams.set('client_id', GOOGLE_CLIENT_ID)
-    authUrl.searchParams.set('redirect_uri', window.location.origin)
+    authUrl.searchParams.set('redirect_uri', 'https://bloom.kimick.in/apk-callback.html')
     authUrl.searchParams.set('response_type', 'id_token')
     authUrl.searchParams.set('scope', 'openid email profile')
     authUrl.searchParams.set('nonce', nonce)
     authUrl.searchParams.set('prompt', 'select_account')
-    window.location.href = authUrl.toString()
+
+    const browserPlugin = window.Capacitor?.Plugins?.Browser
+    if (browserPlugin?.open) {
+      void browserPlugin.open({ url: authUrl.toString() })
+    } else {
+      window.open(authUrl.toString(), '_system')
+    }
   }
 
   return (

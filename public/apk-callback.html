@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Returning to Bloom!…</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #fbf7f4;
+        color: #2f2523;
+        padding: 24px;
+        text-align: center;
+      }
+      .card {
+        max-width: 360px;
+        background: #fffdfb;
+        border: 1px solid #eadfd9;
+        border-radius: 20px;
+        padding: 28px 24px;
+      }
+      a {
+        display: inline-block;
+        margin-top: 16px;
+        padding: 12px 22px;
+        border-radius: 999px;
+        background: #b95866;
+        color: #fff;
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h2>Returning to Bloom!…</h2>
+      <p>Tap below if the app does not open automatically.</p>
+      <a id="open-app" href="in.kimick.bloom://auth">Open Bloom!</a>
+    </div>
+    <script>
+      (function () {
+        var target = 'in.kimick.bloom://auth' + (window.location.hash || '') + (window.location.search || '');
+        var link = document.getElementById('open-app');
+        if (link) link.href = target;
+        window.location.replace(target);
+      })();
+    </script>
+  </body>
+</html>

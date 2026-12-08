@@ -11,7 +11,7 @@
   },
   "vars": {
     "SUPABASE_URL": "https://supabase.antigpt.space",
-    "FRONTEND_ORIGIN": "https://bloom-89k.pages.dev,https://a3b42f09.bloom-89k.pages.dev,https://bloom.kimick.in,https://projects.kimick.in",
+    "FRONTEND_ORIGIN": "https://bloom-89k.pages.dev,https://a3b42f09.bloom-89k.pages.dev,https://bloom.kimick.in,https://projects.kimick.in,https://localhost,capacitor://localhost,http://localhost",
     "COOKIE_SECURE": "true"
   }
 }

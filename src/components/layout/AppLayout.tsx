@@ -21,6 +21,7 @@ import {
   computeActiveReminders,
   dismissReminderForToday,
   notifyOncePerDay,
+  syncPushSubscriptionIfGranted,
   type ReminderId,
 } from '@/services/reminders/reminderService'
 import { sessionStorageAdapter } from '@/services/storage/localStorageAdapter'
@@ -69,6 +70,10 @@ export function AppLayout() {
   )
 
   const topReminder = activeReminders[0] ?? null
+
+  useEffect(() => {
+    void syncPushSubscriptionIfGranted()
+  }, [])
 
   useEffect(() => {
     if (topReminder) {

@@ -6,6 +6,7 @@ import { communityRoutes } from './routes/community'
 import { cycleRoutes } from './routes/cycles'
 import { insightsRoutes } from './routes/insights'
 import { journalRoutes } from './routes/journal'
+import { notificationRoutes } from './routes/notifications'
 import { profileRoutes } from './routes/profile'
 import { symptomRoutes } from './routes/symptoms'
 import type { AppVariables, Env } from './types/env'
@@ -54,6 +55,7 @@ app.route('/api/checkins', checkinRoutes)
 app.route('/api/journal', journalRoutes)
 app.route('/api/community', communityRoutes)
 app.route('/api/insights', insightsRoutes)
+app.route('/api/notifications', notificationRoutes)
 
 app.notFound((c) => c.json({ error: 'Not found' }, 404))
 

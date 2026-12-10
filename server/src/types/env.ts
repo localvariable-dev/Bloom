@@ -6,6 +6,10 @@ export interface Env {
   SESSION_SECRET: string
   FRONTEND_ORIGIN: string
   COOKIE_SECURE?: string
+  VAPID_PUBLIC_KEY?: string
+  VAPID_PRIVATE_KEY?: string
+  VAPID_SUBJECT?: string
+  CRON_SECRET?: string
 }
 
 export interface AuthUser {

@@ -1,6 +1,7 @@
 import type { AppSettings, DailyCheckIn, SymptomRecord } from '@/types/bloom'
 import type { ComputedCycleSummary } from '@/utils/cycleCalculations'
 import { toIsoDate } from '@/utils/cycleCalculations'
+import { apiRequest } from '@/services/api/apiClient'
 
 export type ReminderId = 'period' | 'checkin' | 'symptom'
 
@@ -112,13 +113,72 @@ export async function requestNotificationPermissionIfSupported(): Promise<
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported'
   }
-  if (Notification.permission === 'granted' || Notification.permission === 'denied') {
-    return Notification.permission
+  let permission = Notification.permission
+  if (permission === 'default') {
+    try {
+      permission = await Notification.requestPermission()
+    } catch {
+      return 'unsupported'
+    }
   }
+  if (permission === 'granted') {
+    void syncPushSubscriptionIfGranted()
+  }
+  return permission
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const rawData = window.atob(base64)
+  const outputArray = new Uint8Array(rawData.length)
+  for (let i = 0; i < rawData.length; i++) {
+    outputArray[i] = rawData.charCodeAt(i)
+  }
+  return outputArray
+}
+
+export async function syncPushSubscriptionIfGranted(): Promise<void> {
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return
+  }
+  if (Notification.permission !== 'granted') return
+
   try {
-    return await Notification.requestPermission()
+    const { publicKey } = await apiRequest<{ publicKey: string | null }>(
+      '/api/notifications/vapid-public-key',
+    )
+    if (!publicKey) return
+
+    const registration = await navigator.serviceWorker.ready
+    let subscription = await registration.pushManager.getSubscription()
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      })
+    }
+
+    const json = subscription.toJSON()
+    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return
+
+    await apiRequest('/api/notifications/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({
+        endpoint: json.endpoint,
+        keys: {
+          p256dh: json.keys.p256dh,
+          auth: json.keys.auth,
+        },
+      }),
+    })
   } catch {
-    return 'unsupported'
+    // Ignore if user is unauthenticated, offline, or WebView lacks PushManager
   }
 }
 
